@@ -543,6 +543,128 @@ def scenario_html_flow(rep: Report) -> None:
     rep.check(rmedia.status_code == 404, "不存在的补拍照媒体 → 404")
 
 
+# ---------------------------------------------------------------------------
+# 场景 G：局部拖拽调序（三 ID 提交、最小改写、两窗口交错、冲突恢复）
+# ---------------------------------------------------------------------------
+
+def scenario_local_move(rep: Report) -> None:
+    rep.section("场景 G：拖拽只提交三 ID；最小 SQL 改写；两窗口交错调序与冲突恢复")
+    app, client, _ = fresh_app(rep, "pickup-g-")
+    n = 8
+    pngs = [make_png(24, 24, (i * 25 % 256, 80, 160)) for i in range(n)]
+    upload_pngs(client, [(f"g{i}.png", pngs[i]) for i in range(n)])
+    ids = get_ids(client)
+    A, B, C, D, E, F, G, H = ids
+
+    def order():
+        return [f["id"] for f in client.get("/api/state").get_json()["frames"]]
+
+    def positions():
+        return [f["position"] for f in client.get("/api/state").get_json()["frames"]]
+
+    # --- 1. 短拖动：只发被拖格 + 落点左右两格 ---
+    r = client.post("/api/frames/move-local", json={"frame_id": A, "left_id": B, "right_id": C})
+    rep.check(r.status_code == 200, "局部拖拽接口 200", str(r.status_code))
+    body = r.get_json()
+    rep.check([f["id"] for f in body["frames"]] == [B, A, C, D, E, F, G, H],
+              "A 拖入 B|C 缺口后顺序正确", str([x[:4] for x in order()]))
+    rep.check(body["changed"] is True and body["changed_count"] == 2,
+              "短拖动仅 2 个画格格号变化（A 与 B）", str(body))
+    rep.check(positions() == list(range(n)), "保存后格号仍连续 0..n-1")
+
+    # --- 2. 请求体只含 3 个 ID，与镜头长度无关 ---
+    local_body = b'{"frame_id": "%s", "left_id": "%s", "right_id": "%s"}' % (A.encode(), B.encode(), C.encode())
+    full_payload = ('{"ids": [' + ",".join(f'"{x}"' for x in ids) + "]}").encode()
+    rep.check(len(local_body) < len(full_payload) and local_body.count(b"f_") == 3,
+              f"短拖动请求只含 3 个 ID（{len(local_body)}B vs 全量 {len(full_payload)}B）")
+
+    # --- 3. 首/尾单侧留空 ---
+    r = client.post("/api/frames/move-local", json={"frame_id": A, "left_id": None, "right_id": B})
+    rep.check(r.status_code == 200 and order() == [A, B, C, D, E, F, G, H],
+              "拖回首部（left 留空）顺序正确")
+    r = client.post("/api/frames/move-local", json={"frame_id": H, "left_id": G, "right_id": None})
+    rep.check(r.status_code == 200 and order() == [A, B, C, D, E, F, G, H],
+              "尾部原地（right 留空）被识别为 no-op")
+    rep.check(r.get_json()["changed"] is False and r.get_json()["changed_count"] == 0,
+              "no-op 返回 changed=false 且不改写")
+
+    # --- 4. SQL 只改写格号确有变化的画格：用 sqlite trace 数 UPDATE 语句 ---
+    import re
+    with app.app_context():
+        from app.db import get_db
+        from app import services as svc
+        db = get_db()
+        counter = {"n": 0}
+        db.set_trace_callback(lambda sql: counter.__setitem__(
+            "n", counter["n"] + 1) if re.match(r"\s*UPDATE\s+frames\b", sql, re.I) else None)
+        counter["n"] = 0
+        # 1 格短拖动（C 前移到 A|B 之间）
+        res = svc.move_frame_local(db, C, A, B)
+        stmts_short = counter["n"]
+        changed_short = res["changed_count"]
+        counter["n"] = 0
+        svc.move_frame_local(db, C, A, B)  # 立刻 no-op
+        stmts_noop = counter["n"]
+        # 全量调序（两阶段，每格两条 UPDATE）
+        counter["n"] = 0
+        cur = [f["id"] for f in svc.list_frames(db)]
+        svc.reorder_frames(db, cur)
+        stmts_full = counter["n"]
+        db.set_trace_callback(None)
+    rep.check(changed_short == 2, f"短拖动实际改格号的画格数=2（实测 {changed_short}）")
+    rep.check(stmts_short == changed_short + 1,
+              f"短拖动 UPDATE 语句数=改格号画格数+1（停泊位），实测 {stmts_short}")
+    rep.check(stmts_noop == 0, f"no-op 零 UPDATE（实测 {stmts_noop} 条）")
+    rep.check(stmts_full == 2 * n, f"全量调序仍是两阶段 {2*n} 条 UPDATE（实测 {stmts_full}）")
+    rep.check(stmts_short < stmts_full, "局部拖拽改写次数远少于全量调序")
+
+    # --- 5. 两窗口交错：窗口2 先在别处保存顺序，窗口1 的旧落点失效 ---
+    # 当前顺序恢复为 A B C D E F G H；窗口2 用全量接口调成 A C B D E F G H
+    client.post("/api/frames/reorder", json={"ids": [A, C, B, D, E, F, G, H]})
+    rep.check(order() == [A, C, B, D, E, F, G, H], "窗口2 的全量调序已保存")
+    # 窗口1 仍以为 B|C 相邻，拖 A 进这个旧缺口
+    r = client.post("/api/frames/move-local", json={"frame_id": A, "left_id": B, "right_id": C})
+    rep.check(r.status_code == 409 and r.get_json().get("code") == "move_conflict",
+              "旧落点失效 → 409 move_conflict", str(r.status_code))
+    rep.check([f["id"] for f in r.get_json()["frames"]] == [A, C, B, D, E, F, G, H],
+              "409 响应带回服务端最新格序供网页恢复")
+    rep.check(order() == [A, C, B, D, E, F, G, H], "冲突时镜头顺序保持窗口2 保存的结果")
+
+    # --- 6. 被拖格已在另一窗口删除 ---
+    client.delete(f"/api/frames/{H}")
+    r = client.post("/api/frames/move-local", json={"frame_id": H, "left_id": F, "right_id": G})
+    rep.check(r.status_code == 409 and r.get_json()["code"] == "move_conflict",
+              "被拖格已删 → 409 冲突")
+    # 邻格被删
+    r = client.post("/api/frames/move-local", json={"frame_id": A, "left_id": H, "right_id": C})
+    rep.check(r.status_code == 409 and r.get_json()["code"] == "move_conflict",
+              "落点邻格已删 → 409 冲突")
+
+    # --- 7. 结构非法 → 400 ---
+    for bad in (
+        {"frame_id": A, "left_id": A, "right_id": B},
+        {"frame_id": A, "left_id": B, "right_id": B},
+        {"frame_id": "", "left_id": None, "right_id": None},
+    ):
+        rr = client.post("/api/frames/move-local", json=bad)
+        rep.check(rr.status_code == 400, f"非法请求结构 → 400（{bad}）", str(rr.status_code))
+
+    # --- 8. 冲突恢复后，按最新格序发起的新拖拽正常完成且连续 ---
+    latest = order()
+    r = client.post("/api/frames/move-local",
+                    json={"frame_id": latest[-1], "left_id": latest[1], "right_id": latest[2]})
+    rep.check(r.status_code == 200, "恢复最新格序后新拖拽成功")
+    rep.check([f["position"] for f in r.get_json()["frames"]] == list(range(len(latest))),
+              "恢复后保存的格号依旧连续")
+
+    # --- 9. 原全量调序接口与相邻移动按钮不受影响 ---
+    r = client.post("/api/frames/reorder", json={"ids": list(reversed(latest))})
+    rep.check(r.status_code == 200 and [f["id"] for f in r.get_json()["frames"]] == list(reversed(latest)),
+              "原全量调序接口照常可用")
+    r = client.post(f"/api/frames/{latest[0]}/move", json={"dir": "left"})
+    rep.check(r.status_code == 200, "相邻移动按钮接口照常可用")
+
+
 def main() -> int:
     rep = Report()
     scenario_happy(rep)
@@ -551,6 +673,7 @@ def main() -> int:
     scenario_boundary_reorder(rep)
     scenario_persistence(rep)
     scenario_html_flow(rep)
+    scenario_local_move(rep)
 
     print(f"\n{'#' * 72}\n自测汇总：通过 {rep.passed} 项，失败 {rep.failed} 项")
     if rep.failures:

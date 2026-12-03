@@ -30,6 +30,10 @@ class OrderConfirmed(RuntimeError):
     """订单已经确认接片，不允许再上传补拍照。"""
 
 
+class MoveConflict(RuntimeError):
+    """局部拖拽与保存时的最新镜头对不上（被拖格已删、落点失效），调用方应返回 409。"""
+
+
 # ---------------------------------------------------------------------------
 # 视图序列化（模板与 JSON API 共用）
 # ---------------------------------------------------------------------------
@@ -166,7 +170,11 @@ def move_frame(db: sqlite3.Connection, frame_id: str, delta: int) -> list[dict[s
 
 
 def reorder_frames(db: sqlite3.Connection, ordered_ids: list[str]) -> list[dict[str, Any]]:
-    """按前端拖出的完整 ID 顺序重排；必须与当前画格集合完全一致。"""
+    """按前端拖出的完整 ID 顺序重排；必须与当前画格集合完全一致。
+
+    全量调序接口，保留给外部集成与表单兜底；页面拖拽改走 move_frame_local()，
+    只提交被拖格与落点左右两格。
+    """
     current_ids = [f["id"] for f in list_frames(db)]
     if len(ordered_ids) != len(current_ids) or len(set(ordered_ids)) != len(ordered_ids):
         raise ValueError("调序序列无效：包含重复或多余的画格")
@@ -175,6 +183,134 @@ def reorder_frames(db: sqlite3.Connection, ordered_ids: list[str]) -> list[dict[
     _apply_order(db, ordered_ids)
     db.commit()
     return [frame_view(get_frame(db, fid)) for fid in ordered_ids]
+
+
+# 临时停泊位：正常 position 恒为非负连续整数，取一个远离任何在役格号的负值，
+# 保证停泊期间既不撞 UNIQUE，也不会与移位过程中的目标格号（始终 >= 0）冲突。
+_PARK_POSITION = -(10 ** 9)
+
+
+def _set_position(db: sqlite3.Connection, frame_id: str, position: int) -> None:
+    db.execute("UPDATE frames SET position = ? WHERE id = ?", (position, frame_id))
+
+
+def move_frame_local(db: sqlite3.Connection, frame_id: str,
+                     left_id: str | None, right_id: str | None) -> dict[str, Any]:
+    """局部拖拽调序：只凭被拖格与落点左右两格的 ID 完成移动。
+
+    以保存时数据库里的最新镜头为准，先把被拖格从当前序列里扣除，再校验落点：
+    - 给了左右两格：扣除被拖格后二者必须仍按原顺序相邻；
+    - 只给一侧：该侧画格必须仍位于镜头指定的首/尾；
+    - 两侧都空：视为原地放下（no-op）。
+    校验通过才移动，其他窗口在别处保存的顺序原样保留。被拖格已删或落点失效
+    抛 MoveConflict，调用方提示冲突并让网页恢复最新格序。
+
+    SQLite 只对格号确有变化的画格执行 UPDATE：移动区间外的画格一条语句都不发；
+    利用远离在役格号的负值临时停泊位绕开 position 的 UNIQUE 约束，
+    保存后格号仍是连续的 0..n-1。
+    """
+    frames = list_frames(db)
+    ids = [f["id"] for f in frames]
+    pos_of = {f["id"]: f["position"] for f in frames}
+
+    # ---- 1. 结构校验（不依赖镜头当前顺序，请求本身不合法直接 400） ----
+    if not isinstance(frame_id, str) or not frame_id:
+        raise ValueError("缺少被拖画格 ID")
+    anchors = [x for x in (left_id, right_id) if x]
+    if len(anchors) != len(set(anchors)):
+        raise ValueError("落点左右两格不能是同一个画格")
+    if frame_id in anchors:
+        raise ValueError("被拖画格不能同时作为落点邻格")
+
+    # ---- 2. 以保存时的镜头为准：被拖格必须还在 ----
+    if frame_id not in pos_of:
+        raise MoveConflict("被拖画格已在其他窗口被删除，已恢复网页上的最新格序")
+    for anchor in anchors:
+        if anchor not in pos_of:
+            raise MoveConflict("落点邻格已在其他窗口被删除或调走，已恢复网页上的最新格序")
+
+    source = pos_of[frame_id]
+
+    # ---- 3. 扣除被拖格后确定目标位置，并校验落点仍成立 ----
+    # 前端给的是落点「缺口」的左右两格 ID（首/尾一侧为 None）。统一处理：
+    # 先在当前序列里把被拖格扣除，再把它插回缺口；插入下标完全按扣除后的序列换算，
+    # 这样被拖格原本就在缺口旁边时自然得到 no-op，不会误移到首尾。
+    remaining = [fid for fid in ids if fid != frame_id]
+
+    if left_id is None and right_id is None:
+        # 两侧都空：原地放下（no-op，不写任何格号）
+        target = source
+    elif left_id is None:
+        # 缺口在首部：右侧格扣除被拖格后必须仍是首格
+        if right_id not in remaining or remaining[0] != right_id:
+            raise MoveConflict("落点已失效：指定的首格邻格当前不在镜头首部，已恢复最新格序")
+        target = 0
+    elif right_id is None:
+        # 缺口在尾部：左侧格扣除被拖格后必须仍是尾格
+        if left_id not in remaining or remaining[-1] != left_id:
+            raise MoveConflict("落点已失效：指定的尾格邻格当前不在镜头尾部，已恢复最新格序")
+        target = len(remaining)
+    else:
+        # 中间缺口：扣除被拖格后左右两格必须仍按原顺序相邻
+        if left_id not in remaining or right_id not in remaining:
+            raise MoveConflict("落点已失效：落点邻格已不在最新镜头中，已恢复最新格序")
+        li = remaining.index(left_id)
+        if li + 1 >= len(remaining) or remaining[li + 1] != right_id:
+            raise MoveConflict("落点已失效：左右两格在最新镜头中已不相邻，已恢复最新格序")
+        target = li + 1
+
+    # ---- 4. 只改写格号确有变化的画格 ----
+    changed: dict[str, int] = {frame_id: target}
+    if target > source:
+        # 后移：区间内其它格各自前移一位，被拖格落到 target
+        for fid in ids:
+            p = pos_of[fid]
+            if source < p <= target and fid != frame_id:
+                changed[fid] = p - 1
+    elif target < source:
+        # 前移：区间内其它格各自后移一位，被拖格落到 target
+        for fid in ids:
+            p = pos_of[fid]
+            if target <= p < source and fid != frame_id:
+                changed[fid] = p + 1
+    # target == source：no-op，changed 只剩被拖格自身且格号不变，不发任何 UPDATE
+    if target != source:
+        # 先把被拖格泊到 -1 腾出原格号，再按不撞 UNIQUE 的顺序写新区间，
+        # 最后把被拖格写回目标格号。区间外画格完全不碰：
+        # - 后移时区间内画格格号 -1，按当前格号正向写（目标位先腾空）；
+        # - 前移时区间内画格格号 +1，按当前格号反向写（先写离原格号远的）。
+        # 停泊后重新取一次顺序，避免沿用包含被拖格旧位置的列表。
+        _set_position(db, frame_id, _PARK_POSITION)
+        parked_rows = db.execute(
+            "SELECT id FROM frames WHERE id != ? ORDER BY position ASC, rowid ASC",
+            (frame_id,),
+        ).fetchall()
+        span_ids = [row["id"] for row in parked_rows]
+        if target < source:
+            span_ids.reverse()
+        for fid in span_ids:
+            if fid in changed:
+                _set_position(db, fid, changed[fid])
+        _set_position(db, frame_id, changed[frame_id])
+
+        # 显式按格号升序复核：保存后必须仍是连续的 0..n-1（此时已无 -1 停泊行）
+        final_rows = db.execute(
+            "SELECT position FROM frames ORDER BY position ASC, rowid ASC"
+        ).fetchall()
+        final_positions = [row["position"] for row in final_rows]
+        if final_positions != list(range(len(final_positions))):
+            db.rollback()
+            raise MoveConflict("保存后格号不连续，已回滚本次移动并恢复最新格序")
+        db.commit()
+
+    final_frames = [frame_view(r) for r in list_frames(db)]
+    moved_any = target != source
+    return {
+        "moved": frame_id,
+        "changed": moved_any,
+        "changed_count": len(changed) if moved_any else 0,
+        "frames": final_frames,
+    }
 
 
 # ---------------------------------------------------------------------------

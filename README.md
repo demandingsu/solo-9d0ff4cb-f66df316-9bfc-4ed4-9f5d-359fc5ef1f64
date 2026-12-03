@@ -58,7 +58,15 @@ python3 run.py                              # 监听 0.0.0.0:8000
 2. **排成可播放画格**：播放器支持播放/暂停、首末格、逐格、2–16 fps、循环；
    下方画格条与管理网格均显示序号、文件名、尺寸。
 3. **增删 / 调序**：每格可 `← →` 相邻移动、「换图」（同 ID 更换照片）、「删」；
-   也可直接拖拽卡片调序（JS 调 `POST /api/frames/reorder`，失败自动回退并提示用按钮）。
+   也可直接拖拽卡片调序。拖拽走 `POST /api/frames/move-local`，**只提交被拖画格与落点
+   左右两格共 3 个 ID**（拖到首/尾时一侧传 `null`），不再上送整条格序：
+   - 服务端以保存时的最新镜头为准，先把被拖格扣除，再校验「左右两格扣除后仍按原顺序相邻」
+     或「单侧画格仍在指定首/尾」，通过才移动；其他窗口在别处已保存的顺序原样保留；
+   - 被拖格已删或落点失效返回 409 `move_conflict` 并带回最新格序，网页弹窗提示冲突后
+     自动刷新恢复；原地放下由服务端判定 no-op，零 SQL 改写且不刷新页面；
+   - SQLite 只改写格号确有变化的画格（区间外画格一条 UPDATE 都不发），保存后格号连续；
+   - 原全量调序接口 `POST /api/frames/reorder`（表单 `/frames/reorder`）保留照常使用，
+     失败仍自动回退并提示用按钮。
 4. **勾几格开补拍单**：勾选目标格（可全选、可填单名）→「勾选格开补拍单」。
    开单瞬间为每个目标写入：
    - 目标原格照片副本 `orders/<oid>/items/<iid>/target.png`；
@@ -108,7 +116,8 @@ python3 run.py                              # 监听 0.0.0.0:8000
 数据模型（SQLite）：
 
 - `frames(id, position UNIQUE, orig_name, image_path, sha256, width, height, 时间戳)`
-  —— 画格身份是稳定 `id`；调序只改 `position`（两阶段负值写入规避唯一约束冲突）；
+  —— 画格身份是稳定 `id`；全量调序用两阶段负值写入规避唯一约束冲突，
+  拖拽局部调序则用远离在役格号的负值临时停泊位 + 定向 UPDATE，**只改写格号确有变化的画格**；
   换图/确认替换产生新的版本文件并更新指针与哈希，不覆盖历史文件。
 - `orders(id, name, status[open|confirmed], created_at, confirmed_at, last_check_at,
   last_conflict_json)`
@@ -124,7 +133,9 @@ python3 run.py                              # 监听 0.0.0.0:8000
 | GET | `/` | 单镜头补拍页（上传、播放器、画格网格、开单条） |
 | POST | `/frames/add` | 多 PNG 追加（表单字段 `images`） |
 | POST | `/frames/<id>/move` | 相邻移动（`dir=left/right`） |
-| POST | `/frames/reorder` | 表单式全量重排（`frame_ids`） |
+| POST | `/api/frames/move-local` | 拖拽局部调序（`frame_id`+`left_id`+`right_id`，首尾一侧 `null`）；冲突 409 |
+| POST | `/frames/reorder` | 表单式全量重排（`frame_ids`，保留） |
+| POST | `/api/frames/reorder` | JSON 全量重排（`{"ids": [...]}`，保留给集成） |
 | POST | `/frames/<id>/replace` | 同格换图（字段 `image`） |
 | POST | `/frames/<id>/delete` | 删除画格并重排 |
 | POST | `/orders/create` | 勾选开单（`frame_ids` 多值、`name`） |
@@ -141,7 +152,7 @@ API 与确认前校验全部调用它，避免多处规则不一致。
 
 ## 5. 自测与实测结果
 
-### 5.1 自动化端到端自测（96 项断言，全部通过）
+### 5.1 自动化端到端自测（122 项断言，全部通过）
 
 环境：Python 3.11.2，Flask 3.1.3，Pillow 13.0.0（依赖安装在 `/tmp/pylibs`）；
 脚本用标准库 `zlib/struct` 现场生成合法 PNG，用 Flask test client 走完整路由与服务层，
@@ -150,11 +161,11 @@ API 与确认前校验全部调用它，避免多处规则不一致。
 ```bash
 PYTHONPATH=/tmp/pylibs python3 tests/selftest.py   # 有正常装依赖的环境可直接 python3 tests/selftest.py
 # 结果：exit=0
-# 自测汇总：通过 96 项，失败 0 项
+# 自测汇总：通过 122 项，失败 0 项
 # 全部自测通过 ✅
 ```
 
-六个场景及断言数（按 `check()` 调用计）：
+七个场景及断言数（按 `check()` 调用计）：
 
 - **A 顺利流程（47 项）**：5 张 PNG 上传与尺寸解析；非 PNG 拒绝；空勾选开单拒绝；
   B/C/D 开单后 6 条前后邻格指针与快照字节逐一等于开单原图；
@@ -176,6 +187,13 @@ PYTHONPATH=/tmp/pylibs python3 tests/selftest.py   # 有正常装依赖的环境
   HTML 多文件上传（follow redirects + flash）；HTML 移动表单真实交换顺序；
   HTML 开单 → 详情；两格 HTML 逐格上传 flash；HTML 确认 → 成功 flash 且 API 状态 confirmed；
   未知订单 404 友好页；缺失补拍照媒体 404。
+- **G 局部拖拽调序（26 项）**：短拖动只提交 3 个 ID 且仅 2 个画格格号变化；首/尾单侧
+  留空；no-op 返回 `changed=false` 且零 UPDATE；用 SQLite trace 实测短拖动 3 条
+  `UPDATE frames`（1 停泊 + 区间移位 + 归位）、no-op 0 条、全量调序仍为两阶段 `2n` 条；
+  两窗口交错时旧落点失效 / 被拖格被删 / 邻格被删均返回 409 `move_conflict` 并带回最新格序、
+  镜头顺序保持另一窗口已保存结果；结构非法 400；恢复后新拖拽成功且格号连续；
+  原全量调序与相邻移动接口照常可用。另以 10 个随机种子 × 300 次（共 3000 次）属性化
+  对照纯参考实现，移动结果、格号连续性、冲突保序全部一致。
 
 ### 5.2 真实 WSGI 服务器 + curl HTTP 冒烟
 
@@ -193,6 +211,22 @@ PYTHONPATH=/tmp/pylibs python3 tests/selftest.py   # 有正常装依赖的环境
   `GET /media/frame/<F4>` 与原 `frame-4.png` `cmp` 一致（冲突后镜头保持原样）；
   冲突详情页 HTML 含「处与当前镜头对不上的参考」与 `ref-card mismatch`；
   服务器日志无 Traceback/500（409 为预期响应）。
+- 拖拽新链路（第二次冒烟，端口 8011）：6 张 PNG 上传后 `POST /api/frames/move-local`
+  短拖动 → 200 `changed=true, changed_count=2`；删除被拖格后再提交 → 409 `move_conflict`
+  且响应体内嵌服务端最新格序；`/` 渲染 `frame-card`、`app.js` 含 `move-local`；日志无 Traceback。
+
+### 5.3 拖拽请求大小与 SQL 改写次数实测
+
+| 指标 | 旧全量拖拽 `/api/frames/reorder` | 新局部拖拽 `/api/frames/move-local` |
+| --- | --- | --- |
+| 请求体（200 格镜头） | 3609 B（含全部 200 个 ID，随格数线性增长） | **89 B（恒为 3 个 ID，与格数无关，约为 1/40）** |
+| 短拖动 1 格的 `UPDATE frames` 语句（8 格镜头） | 16 条（两阶段，每格 2 条，全镜头重写） | **3 条（停泊 1 + 移位 1 + 归位 1），仅 2 个画格格号变化** |
+| 原地放下 no-op | 仍全量重写 | **0 条 UPDATE，返回 `changed=false`** |
+| 区间外画格 | 全部重写格号 | **一条 UPDATE 都不发** |
+| 保存后格号 | 连续 0..n-1 | 连续 0..n-1（服务端事务内显式复核，不连续则回滚） |
+
+前端拖拽逻辑另用 Node + DOM 桩验证：中间缺口提交两侧 ID、首部 `left_id=null`、
+尾部 `right_id=null`、no-op 不刷新、409 冲突弹窗并刷新恢复最新格序。
 
 另外：`python -m compileall` 对 `app/`、`run.py`、`tests/selftest.py` 编译通过；
 `docker-compose.yml` 经 PyYAML 解析，服务 `pickup-web` 的 build/ports/volumes 结构正确。
@@ -205,9 +239,11 @@ PYTHONPATH=/tmp/pylibs python3 tests/selftest.py   # 有正常装依赖的环境
    （Flask 3.1.3 / Pillow 13.0.0 / Python 3.11），且应用以 Dockerfile 中相同的
    `python run.py` 入口在真实端口完成了 HTTP 冒烟。**在有 Docker 的机器上执行
    `docker compose up --build` 应可直接运行，但这一步本环境未执行。**
-2. **前端 JS 未做真实浏览器自动化测试**：播放器、拖拽调序、文件拖放、快捷键等只做了
-   代码实现与静态资源可达性验证；业务正确性由 Flask test client / curl 在服务端与
-   模板渲染层覆盖。所有 JS 增强功能都有原生表单按钮兜底（增删、移动、换图、上传、确认）。
+2. **前端 JS 未做真实浏览器自动化测试**：本环境无浏览器，拖拽调序改用 Node + DOM 桩
+   验证请求构造（三 ID、首尾留空、no-op 不刷新、409 弹窗恢复）与 `node --check` 语法校验，
+   播放器、文件拖放、快捷键等仍只做代码实现与静态资源可达性验证；业务正确性由 Flask
+   test client / curl 在服务端与模板渲染层覆盖。所有 JS 增强功能都有原生表单按钮兜底
+   （增删、移动、换图、上传、确认），拖拽失败也会回退到 ← → 按钮路径。
 3. **单镜头、单用户、无鉴权**：应用管理一个镜头序列，面向剪辑师本机/小团队内网使用；
    没有登录、多镜头/多项目、权限与审计用户概念。
 4. **仅支持 PNG**：不接受 JPEG/视频；单次请求总体上限约 72MB、单图默认 64MB

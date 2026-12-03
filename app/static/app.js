@@ -232,7 +232,7 @@
   }
   refreshSelection();
 
-  /* ---------------- 画格卡片拖拽调序（失败回退到按钮） ---------------- */
+  /* ---------------- 画格卡片拖拽调序（局部提交，失败恢复最新格序） ---------------- */
   var strip = document.getElementById("filmstrip");
   if (strip) {
     var dragId = null;
@@ -278,18 +278,40 @@
 
     strip.addEventListener("drop", function (e) {
       e.preventDefault();
-      var ids = Array.prototype.map.call(strip.querySelectorAll(".frame-card"), function (c) {
-        return c.dataset.fid;
-      });
-      fetch("/api/frames/reorder", {
+      var dragging = strip.querySelector(".frame-card.dragging");
+      var frameId = dragId || (dragging && dragging.dataset.fid);
+      if (!frameId) { window.location.reload(); return; }
+
+      // 只取落点左右两格：拖到首部时 left 留空，拖到尾部时 right 留空。
+      // 原地放下也照常提交，由服务端判定 no-op（零 SQL 改写、返回 changed=false）。
+      var cards = Array.prototype.slice.call(strip.querySelectorAll(".frame-card"));
+      var dropIndex = cards.indexOf(dragging);
+      var leftCard = dropIndex > 0 ? cards[dropIndex - 1] : null;
+      var rightCard = dropIndex + 1 < cards.length ? cards[dropIndex + 1] : null;
+      var payload = {
+        frame_id: frameId,
+        left_id: leftCard ? leftCard.dataset.fid : null,
+        right_id: rightCard ? rightCard.dataset.fid : null
+      };
+
+      fetch("/api/frames/move-local", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: ids })
+        body: JSON.stringify(payload)
       }).then(function (resp) {
-        if (resp.ok) { window.location.reload(); }
-        else { return resp.json().then(function (j) { throw new Error(j.error || "调序失败"); }); }
-      }).catch(function (err) {
-        alert("调序未能保存：" + err.message + "\n将刷新页面恢复服务端顺序，也可以用 ← → 按钮调序。");
+        if (resp.ok) {
+          return resp.json().then(function (result) {
+            // 服务端判定 no-op（格号无变化）时本地顺序本就一致，无需刷新。
+            if (result.changed) { window.location.reload(); }
+          });
+        }
+        return resp.json().catch(function () { return { error: "调序失败" }; }).then(function (j) {
+          var msg = j.error || "调序失败";
+          alert("调序冲突未能保存：" + msg + "\n页面将恢复为服务端保存的最新格序，也可以用 ← → 按钮调序。");
+          window.location.reload();
+        });
+      }).catch(function () {
+        alert("网络异常，调序未能保存。\n页面将刷新恢复服务端顺序，也可以用 ← → 按钮调序。");
         window.location.reload();
       });
     });

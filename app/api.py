@@ -23,6 +23,9 @@ def api_endpoint(fn):
             return jsonify(error=str(exc)), 400
         except LookupError as exc:
             return jsonify(error=str(exc)), 404
+        except svc.MoveConflict as exc:
+            return jsonify(error=str(exc), code="move_conflict",
+                           frames=[svc.frame_view(r) for r in svc.list_frames(get_db())]), 409
         except svc.OrderConfirmed as exc:
             return jsonify(error=str(exc)), 409
 
@@ -71,6 +74,37 @@ def frames_reorder():
         return jsonify(error="请求体需要 {\"ids\": [frame_id, ...]}"), 400
     frames = svc.reorder_frames(get_db(), ids)
     return jsonify(frames=frames)
+
+
+def _optional_anchor(payload: dict, key: str):
+    """落点邻格：JSON null 或缺省表示该侧留空（拖到首/尾）。"""
+    value = payload.get(key, None)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"字段 {key} 必须是画格 ID 或 null")
+    return value
+
+
+@bp.post("/frames/move-local")
+@api_endpoint
+def frames_move_local():
+    """镜头页拖拽专用：只提交被拖格与落点左右两格 ID（首尾一侧传 null）。
+
+    请求体：{"frame_id": "f_...", "left_id": "f_..." | null, "right_id": "f_..." | null}
+    冲突（被拖格已删 / 落点失效）返回 409，并带回服务端最新格序供网页恢复。
+    """
+    payload = request.get_json(silent=True) or {}
+    frame_id = payload.get("frame_id")
+    if not isinstance(frame_id, str) or not frame_id:
+        return jsonify(error="请求体需要 {\"frame_id\": ..., \"left_id\": ..., \"right_id\": ...}"), 400
+    try:
+        left_id = _optional_anchor(payload, "left_id")
+        right_id = _optional_anchor(payload, "right_id")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    result = svc.move_frame_local(get_db(), frame_id, left_id, right_id)
+    return jsonify(result)
 
 
 @bp.post("/frames/<frame_id>/move")
