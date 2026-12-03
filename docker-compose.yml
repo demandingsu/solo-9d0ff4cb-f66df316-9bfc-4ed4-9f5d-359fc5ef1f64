@@ -1,0 +1,20 @@
+services:
+  pickup-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stopmotion-pickup:latest
+    container_name: stopmotion-pickup
+    ports:
+      - "8000:8000"
+    environment:
+      # 留空时应用会在数据卷内自动生成并持久化 SECRET_KEY
+      SECRET_KEY: "${SECRET_KEY:-}"
+      DATA_DIR: /app/data
+      HOST: 0.0.0.0
+      PORT: "8000"
+      MAX_UPLOAD_MB: "64"
+    volumes:
+      # 宿主机 ./data 保存数据库与全部图片（含开单快照），重建容器不丢数据
+      - ./data:/app/data
+    restart: unless-stopped

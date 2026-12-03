@@ -1,0 +1,38 @@
+{# 可播放画格预览；变量 player_frames: [{id,name,url,...}] #}
+<section class="card player-card" id="shot-player" data-player>
+  <div class="player-stage">
+    <img id="stage-img" alt="当前画格预览"{% if player_frames %} src="{{ player_frames[0].url }}"{% endif %}>
+    <div class="stage-empty" id="stage-empty"{{ '' if player_frames else ' hidden' }}>镜头里还没有画格</div>
+    <div class="stage-meta">
+      <span class="stage-counter" id="stage-counter">{{ '1 / ' ~ player_frames|length if player_frames else '0 / 0' }}</span>
+      <span class="stage-name" id="stage-name">{{ player_frames[0].name if player_frames else '' }}</span>
+    </div>
+  </div>
+  <div class="player-controls">
+    <button type="button" class="ctl" data-act="first" title="第一格" {{ 'disabled' if not player_frames else '' }}>⏮</button>
+    <button type="button" class="ctl" data-act="prev" title="上一格" {{ 'disabled' if not player_frames else '' }}>◀</button>
+    <button type="button" class="ctl ctl-play" data-act="play" id="play-btn" title="播放 / 暂停（空格）" {{ 'disabled' if not player_frames else '' }}>▶</button>
+    <button type="button" class="ctl" data-act="next" title="下一格" {{ 'disabled' if not player_frames else '' }}>▶</button>
+    <button type="button" class="ctl" data-act="last" title="最后一格" {{ 'disabled' if not player_frames else '' }}>⏭</button>
+    <label class="speed">播放速度
+      <select id="fps-select">
+        <option value="2">2 fps</option>
+        <option value="4">4 fps</option>
+        <option value="6" selected>6 fps</option>
+        <option value="8">8 fps</option>
+        <option value="12">12 fps</option>
+        <option value="16">16 fps</option>
+      </select>
+    </label>
+    <span class="player-hint">空格 播放/暂停 · ← → 逐格 · 循环播放</span>
+  </div>
+  <div class="player-strip" id="player-strip" aria-label="画格条">
+    {% for f in player_frames %}
+    <button type="button" class="player-thumb {{ 'active' if loop.first else '' }}" data-index="{{ loop.index0 }}" title="第 {{ loop.index }} 格 {{ f.name }}">
+      <img src="{{ f.url }}" alt="" loading="lazy">
+      <span class="player-thumb-num">{{ loop.index }}</span>
+    </button>
+    {% endfor %}
+  </div>
+  <script id="player-data" type="application/json">{{ player_frames | tojson }}</script>
+</section>

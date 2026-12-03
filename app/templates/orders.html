@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}补拍单列表 · 定格补拍台{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div class="page-head-text">
+    <h1>补拍单</h1>
+    <p class="lede">
+      每张单都留存开单当时各目标格与紧邻前后格的照片。查单时会把留存参考与当前镜头实时比对，
+      标出对不上的参考；逐格收齐补拍照后才能整单确认。
+    </p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('web.index') }}">去当前镜头勾选开单</a>
+</section>
+
+{% if orders %}
+<div class="order-list">
+  {% for o in orders %}
+  <article class="card order-row status-{{ o.status }}">
+    <div class="order-main">
+      <div class="order-title-line">
+        <a class="order-name-link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.name }}</a>
+        {% if o.status == 'confirmed' %}
+          <span class="badge badge-confirmed">已确认接片</span>
+        {% else %}
+          <span class="badge badge-open">补拍中</span>
+          {% if o.conflict_count %}
+            <span class="badge badge-conflict">{{ o.conflict_count }} 处参考对不上</span>
+          {% endif %}
+        {% endif %}
+      </div>
+      <div class="order-sub">
+        <span class="mono">单号 {{ o.id[:14] }}…</span>
+        <span>建单 {{ o.created_at }}</span>
+        <span>目标 {{ o.item_count }} 格</span>
+        <span>补拍照 {{ o.uploaded_count }}/{{ o.item_count }}</span>
+        {% if o.confirmed_at %}<span>确认于 {{ o.confirmed_at }}</span>{% endif %}
+      </div>
+      <div class="progress" aria-label="上传进度">
+        <span class="progress-fill" style="width: {{ (o.uploaded_count * 100 // o.item_count) if o.item_count else 0 }}%"></span>
+      </div>
+    </div>
+    <div class="order-actions">
+      <a class="btn btn-primary btn-sm" href="{{ url_for('web.order_detail', order_id=o.id) }}">
+        {% if o.status == 'confirmed' %}查看接片结果{% else %}查单 / 上传{% endif %}
+      </a>
+      <form method="post" action="{{ url_for('web.order_delete', order_id=o.id) }}"
+            onsubmit="return confirm('删除补拍单「{{ o.name }}」及其留存照片？\n当前镜头的画格不会受影响。');">
+        <button class="btn btn-danger-ghost btn-sm" type="submit">删除</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+  <section class="card empty-state">
+    <div class="empty-icon" aria-hidden="true">📋</div>
+    <h2>还没有补拍单</h2>
+    <p>在当前镜头页勾选需要补拍的几格，开单时会自动留存目标格和紧邻前后格的照片。</p>
+    <a class="btn btn-primary" href="{{ url_for('web.index') }}">前往单镜头页</a>
+  </section>
+{% endif %}
+{% endblock %}

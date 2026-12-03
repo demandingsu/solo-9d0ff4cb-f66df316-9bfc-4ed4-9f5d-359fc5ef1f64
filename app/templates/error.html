@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}出错了（{{ code }}）· 定格补拍台{% endblock %}
+{% block content %}
+<section class="card empty-state error-state">
+  <h1>{{ code }}</h1>
+  <p>{{ message }}</p>
+  <div class="error-actions">
+    <a class="btn btn-primary" href="{{ url_for('web.index') }}">回到当前镜头</a>
+    <a class="btn btn-ghost" href="{{ url_for('web.order_list') }}">查看补拍单</a>
+  </div>
+</section>
+{% endblock %}

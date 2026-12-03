@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}单镜头补拍页 · 定格补拍台{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div class="page-head-text">
+    <h1>单镜头补拍页</h1>
+    <p class="lede">
+      上传 PNG 排成可播放的画格；剪辑师可增删、调序。勾选要补拍的几格开补拍单，
+      系统会留存当时各目标格与紧邻前后格的照片，供摄影师照着前后画面接动作。
+    </p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('web.order_list') }}">
+    补拍单列表{% if order_count %}<span class="count-badge">{{ order_count }}</span>{% endif %}
+  </a>
+</section>
+
+<section class="card upload-card">
+  <form method="post" action="{{ url_for('web.frames_add') }}" enctype="multipart/form-data" id="upload-form">
+    <label class="dropzone" id="dropzone" for="png-input">
+      <input type="file" id="png-input" name="images" accept="image/png,.png" multiple hidden>
+      <span class="dz-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 16V4m0 0L7 9m5-5 5 5"/>
+          <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+        </svg>
+      </span>
+      <span class="dz-title">点击选择 / 拖入 PNG 画格（可多选）</span>
+      <span class="dz-sub">仅接受真正的 PNG；按选择顺序追加到镜头末尾</span>
+      <span class="pickinfo" id="upload-pickinfo"></span>
+    </label>
+    <div class="upload-actions">
+      <button class="btn btn-primary" type="submit" id="upload-submit" disabled>上传并加入镜头</button>
+      <span class="hint" id="upload-hint">尚未选择文件</span>
+    </div>
+  </form>
+</section>
+
+{% if frame_views %}
+  {% include "_player.html" %}
+
+  <form id="order-form" method="post" action="{{ url_for('web.order_create') }}">
+    <div class="select-bar">
+      <label class="select-all">
+        <input type="checkbox" id="select-all"> 全选
+      </label>
+      <span class="select-count">已勾 <strong id="selected-count">0</strong> / {{ frame_views|length }} 格</span>
+      <input type="text" name="name" class="order-name-input" maxlength="80"
+             placeholder="补拍单名称（可选，默认自动编号）">
+      <button class="btn btn-accent" type="submit" id="create-order-btn" disabled>
+        勾选格开补拍单
+      </button>
+    </div>
+  </form>
+
+  <div class="filmstrip" id="filmstrip">
+    {% for f in frame_views %}
+    <article class="frame-card" data-fid="{{ f.id }}" draggable="true">
+      <div class="frame-thumb-wrap">
+        <button type="button" class="thumb-seek" data-seek-index="{{ loop.index0 }}"
+                title="在上方播放器预览第 {{ loop.index }} 格">
+          <img src="{{ f.url }}" alt="第 {{ loop.index }} 格：{{ f.name }}" loading="lazy">
+        </button>
+        <span class="frame-index">{{ loop.index }}</span>
+        <label class="frame-check" title="勾选此格开补拍单">
+          <input type="checkbox" name="frame_ids" value="{{ f.id }}"
+                 form="order-form" class="frame-checkbox" aria-label="勾选第 {{ loop.index }} 格">
+          <span>勾选</span>
+        </label>
+      </div>
+      <div class="frame-meta">
+        <span class="frame-name" title="{{ f.name }}">{{ f.name }}</span>
+        <span class="frame-dim">{{ f.width }}×{{ f.height }}</span>
+      </div>
+      <div class="frame-actions">
+        <form method="post" action="{{ url_for('web.frame_move', frame_id=f.id) }}" class="mini-form">
+          <input type="hidden" name="dir" value="left">
+          <button class="icon-btn" type="submit" title="前移一格" aria-label="前移一格" {{ 'disabled' if loop.first else '' }}>←</button>
+        </form>
+        <form method="post" action="{{ url_for('web.frame_move', frame_id=f.id) }}" class="mini-form">
+          <input type="hidden" name="dir" value="right">
+          <button class="icon-btn" type="submit" title="后移一格" aria-label="后移一格" {{ 'disabled' if loop.last else '' }}>→</button>
+        </form>
+        <form method="post" action="{{ url_for('web.frame_replace', frame_id=f.id) }}"
+              enctype="multipart/form-data" class="mini-form">
+          <label class="icon-btn icon-label" title="用新的 PNG 替换此格照片">
+            换图
+            <input type="file" name="image" accept="image/png,.png" hidden
+                   onchange="this.form.submit()">
+          </label>
+        </form>
+        <form method="post" action="{{ url_for('web.frame_delete', frame_id=f.id) }}" class="mini-form"
+              onsubmit="return confirm('删除第 {{ loop.index }} 格「{{ f.name }}」？\n已有补拍单会在查单时标出冲突。');">
+          <button class="icon-btn icon-danger" type="submit" title="删除此格" aria-label="删除此格">删</button>
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="reorder-note">
+    提示：可直接拖动画格卡片调序，或用 ← → 逐格移动；调序只改变位置、不改变画格身份，
+    补拍单核对允许「位置挪动无妨」。
+  </p>
+{% else %}
+  <section class="card empty-state">
+    <div class="empty-icon" aria-hidden="true">🎞️</div>
+    <h2>镜头还是空的</h2>
+    <p>先上传一批 PNG（例如逐格导出的定格画格），它们会排成可播放画格，之后即可勾选开补拍单。</p>
+  </section>
+{% endif %}
+{% endblock %}

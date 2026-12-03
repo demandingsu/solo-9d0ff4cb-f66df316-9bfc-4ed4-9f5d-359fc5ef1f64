@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block title %}{{ d.order.name }} · 补拍单{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="面包屑">
+  <a href="{{ url_for('web.index') }}">当前镜头</a><span>/</span>
+  <a href="{{ url_for('web.order_list') }}">补拍单</a><span>/</span>
+  <em>{{ d.order.name }}</em>
+</nav>
+
+<section class="page-head detail-head">
+  <div class="page-head-text">
+    <h1>{{ d.order.name }} <span class="mono id-short">{{ d.order.id }}</span></h1>
+    <p class="lede">
+      建单时间 {{ d.order.created_at }} · 目标 {{ ev.item_count }} 格 ·
+      补拍照片已收 {{ ev.uploaded_count }}/{{ ev.item_count }}
+      {% if d.order.confirmed_at %} · 确认时间 {{ d.order.confirmed_at }}{% endif %}
+    </p>
+  </div>
+  <div class="head-badges">
+    {% if d.order.status == 'confirmed' %}
+      <span class="badge badge-confirmed badge-lg">已核对并替换接片</span>
+    {% else %}
+      <span class="badge badge-open badge-lg">补拍中 · 未接片</span>
+    {% endif %}
+  </div>
+</section>
+
+{% if confirm_conflicts %}
+<section class="alert alert-conflict" role="alert">
+  <h2>确认未执行：整单核对发现 {{ confirm_conflicts|length }} 处冲突，当前镜头保持原样</h2>
+  <p class="alert-sub">按规则，目标和邻格必须仍是开单时的原格、照片也没换，才会一起替换；有一处对不上就只报告冲突。</p>
+  <ul class="conflict-list">
+    {% for c in confirm_conflicts %}
+    <li><span class="conflict-code">{{ c.code }}</span>{{ c.message }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if d.order.status != 'confirmed' %}
+  {% if ev.conflicts %}
+  <section class="alert alert-conflict" id="live-check" aria-live="polite">
+    <h2>查单核对：发现 {{ ev.conflicts|length }} 处与当前镜头对不上的参考</h2>
+    <p class="alert-sub">红框卡片即为对不上的目标 / 邻格。调序造成的位置变化不算冲突；只有「原格消失」或「同格照片被换」才会标出。</p>
+    <ul class="conflict-list">
+      {% for c in ev.conflicts %}
+      <li><span class="conflict-code">{{ c.code }}</span>{{ c.message }}</li>
+      {% endfor %}
+    </ul>
+    <p class="alert-actions"><a class="btn btn-ghost btn-sm" href="{{ url_for('web.order_detail', order_id=d.order.id) }}#live-check">刷新核对</a>
+      <a class="btn btn-ghost btn-sm" href="{{ url_for('web.index') }}">回镜头页处理</a></p>
+  </section>
+  {% else %}
+  <section class="alert alert-ok">
+    <strong>查单核对一致：</strong>
+    全部目标格与紧邻前后格仍是开单时留存的原格、原照片（位置挪动不影响）。
+    {% if not ev.all_uploaded %}补拍照片尚未收齐，收齐后即可确认。{% else %}补拍照片已收齐，可以确认接片。{% endif %}
+  </section>
+  {% endif %}
+{% else %}
+  <section class="alert alert-ok">
+    <strong>已完成接片：</strong>确认时按换图前的镜头整单核对通过，
+    {{ ev.item_count }} 个目标格已在同一批操作中替换为逐格上传的补拍照片；
+    邻格与画格顺序未改动。开单时的原格照片仍保留在本单快照中可查。
+  </section>
+{% endif %}
+
+{% include "_player.html" %}
+<p class="section-title">逐格补拍 · 目标与前后邻格对照</p>
+
+<div class="item-grid">
+  {% for it in ev['items'] %}
+  <article class="card item-card
+      {% if d.order.status != 'confirmed' and it.conflicts %}is-conflict{% endif %}
+      {% if it.uploaded %}is-done{% endif %}
+      {% if d.order.status == 'confirmed' %}is-confirmed{% endif %}"
+      id="item-{{ it.id }}">
+    <header class="item-head">
+      <span class="item-seq">第 {{ it.seq }} 格</span>
+      <span class="item-target-name" title="{{ it.target_name }}">目标：{{ it.target_name or '未命名' }}</span>
+      {% if d.order.status == 'confirmed' %}
+        <span class="badge badge-confirmed">已替换</span>
+      {% elif it.uploaded %}
+        <span class="badge badge-done">补拍照已收</span>
+      {% else %}
+        <span class="badge badge-todo">待上传</span>
+      {% endif %}
+    </header>
+
+    <div class="compare-row">
+      <figure class="compare-fig">
+        <figcaption>开单时目标原格 <span class="pos-tag">#{{ it.target_position + 1 }}</span></figcaption>
+        <img src="{{ it.target_snapshot_url }}" alt="开单时第 {{ it.seq }} 格目标原照片">
+      </figure>
+      <div class="compare-arrow" aria-hidden="true">→</div>
+      <figure class="compare-fig {{ 'mismatch' if it.target_status in ('missing','changed') and d.order.status != 'confirmed' }}">
+        <figcaption>当前镜头中的目标格
+          {% if d.order.status == 'confirmed' %}
+            <span class="match-tag ok">已换成补拍照</span>
+          {% elif it.target_status == 'ok' %}
+            <span class="match-tag ok">原格 · 照片未换</span>
+          {% elif it.target_status == 'missing' %}
+            <span class="match-tag bad">原格已删除</span>
+          {% else %}
+            <span class="match-tag bad">同格照片已换</span>
+          {% endif %}
+        </figcaption>
+        {% if it.target_current_url %}
+          <img src="{{ it.target_current_url }}" alt="当前镜头第 {{ it.seq }} 格目标照片">
+        {% else %}
+          <div class="img-missing">当前镜头中<br>已无此画格</div>
+        {% endif %}
+      </figure>
+    </div>
+    {% if it.target_reason and d.order.status != 'confirmed' %}
+      <p class="reason-line bad-text">⚠ {{ it.target_reason }}</p>
+    {% endif %}
+
+    <div class="refs-block">
+      <h4>紧邻前后格参考（开单时照片留存）</h4>
+      <div class="refs-grid">
+        {% for r in it.refs %}
+        <div class="ref-card {{ 'mismatch' if r.status in ('missing','changed') }}">
+          <div class="ref-role">
+            {{ r.role_label }}
+            {% if not r.boundary %}<span class="pos-tag">#{{ r.ref_position + 1 }}</span>{% endif %}
+          </div>
+          <div class="ref-imgs">
+            <figure class="ref-fig">
+              <figcaption>留存照片</figcaption>
+              {% if r.snapshot_url %}
+                <img src="{{ r.snapshot_url }}" alt="{{ r.role_label }}开单留存照片">
+              {% else %}
+                <div class="img-missing">开单时<br>为镜头边界</div>
+              {% endif %}
+            </figure>
+            <figure class="ref-fig">
+              <figcaption>当前镜头</figcaption>
+              {% if r.current_url %}
+                <img src="{{ r.current_url }}" alt="{{ r.role_label }}当前照片">
+              {% elif r.boundary %}
+                <div class="img-missing">—</div>
+              {% else %}
+                <div class="img-missing">原格<br>已删除</div>
+              {% endif %}
+            </figure>
+          </div>
+          <div class="ref-status">
+            {% if r.boundary %}
+              <span class="match-tag neutral">边界格，无邻格参考</span>
+            {% elif r.status == 'ok' %}
+              <span class="match-tag ok">✓ 与当前镜头对得上</span>
+            {% elif r.status == 'missing' %}
+              <span class="match-tag bad">✗ 对不上：原格已删</span>
+            {% else %}
+              <span class="match-tag bad">✗ 对不上：照片已换</span>
+            {% endif %}
+          </div>
+          {% if r.reason %}<p class="reason-line bad-text">⚠ {{ r.reason }}</p>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="reshoot-block">
+      <h4>逐格上传补拍照片</h4>
+      {% if d.order.status == 'confirmed' %}
+        <div class="reshoot-done">
+          {% if it.reshoot_url %}<img src="{{ it.reshoot_url }}" alt="已应用的补拍照片">{% endif %}
+          <div>
+            <p class="reshoot-fname">已应用：{{ it.replacement_name or '补拍 PNG' }}</p>
+            <p class="hint">上传于 {{ it.uploaded_at }} · 已随整单确认替换目标格</p>
+          </div>
+        </div>
+      {% else %}
+        <div class="reshoot-row">
+          <div class="reshoot-preview">
+            {% if it.reshoot_url %}
+              <img src="{{ it.reshoot_url }}" alt="第 {{ it.seq }} 格已上传的补拍照">
+            {% else %}
+              <div class="img-missing">尚未上传<br>补拍照片</div>
+            {% endif %}
+          </div>
+          <form method="post"
+                action="{{ url_for('web.item_upload', order_id=d.order.id, item_id=it.id) }}"
+                enctype="multipart/form-data" class="reshoot-form">
+            <input type="file" name="photo" accept="image/png,.png" required
+                   class="file-input">
+            <button class="btn btn-primary btn-sm" type="submit">
+              {% if it.uploaded %}重新上传此格{% else %}上传此格补拍照{% endif %}
+            </button>
+            {% if it.replacement_name %}
+              <p class="hint">当前补拍照：{{ it.replacement_name }}（{{ it.uploaded_at }}）</p>
+            {% endif %}
+          </form>
+        </div>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+{% if d.order.status != 'confirmed' %}
+<div class="confirm-bar" id="confirm-bar">
+  <div class="confirm-progress">
+    <div class="confirm-progress-head">
+      收齐进度 <strong>{{ ev.uploaded_count }}/{{ ev.item_count }}</strong>
+      {% if ev.all_uploaded %}<span class="match-tag ok">已收齐</span>{% else %}<span class="match-tag todo">未收齐</span>{% endif %}
+    </div>
+    <div class="progress progress-lg" aria-label="补拍照上传进度">
+      <span class="progress-fill" style="width: {{ (ev.uploaded_count * 100 // ev.item_count) if ev.item_count else 0 }}%"></span>
+    </div>
+    <span class="hint">全部格上传后确认按钮才可用；接片前可随时用上方播放器预览当前剪辑。</span>
+  </div>
+  <form method="post" action="{{ url_for('web.order_confirm', order_id=d.order.id) }}">
+    <button class="btn btn-confirm btn-large" type="submit"
+            {{ 'disabled' if not ev.all_uploaded else '' }}
+            title="{{ '全部补拍照收齐后才可确认' if not ev.all_uploaded else '按开单时镜头核对整单并替换' }}">
+      核对整单并确认接片
+    </button>
+  </form>
+</div>
+{% else %}
+<div class="confirm-bar confirmed-bar">
+  <a class="btn btn-primary btn-large" href="{{ url_for('web.index') }}">返回当前镜头预览接片效果</a>
+  <form method="post" action="{{ url_for('web.order_delete', order_id=d.order.id) }}"
+        onsubmit="return confirm('删除这张已确认的补拍单及其留存快照？当前镜头中的新照片保留。');">
+    <button class="btn btn-danger-ghost" type="submit">删除本单记录</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

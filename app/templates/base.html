@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}定格补拍台{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5a524'/%3E%3Crect x='6' y='9' width='20' height='14' rx='2' fill='%2314161a'/%3E%3Crect x='8' y='11' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='8' y='15' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='8' y='19' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='11' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='15' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='19' width='3' height='2.4' fill='%23f5a524'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('web.index') }}">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="34" height="34">
+          <rect width="32" height="32" rx="7" fill="#f5a524"/>
+          <rect x="6" y="9" width="20" height="14" rx="2" fill="#14161a"/>
+          <g fill="#f5a524">
+            <rect x="8" y="11" width="3" height="2.4"/><rect x="8" y="15" width="3" height="2.4"/><rect x="8" y="19" width="3" height="2.4"/>
+            <rect x="21" y="11" width="3" height="2.4"/><rect x="21" y="15" width="3" height="2.4"/><rect x="21" y="19" width="3" height="2.4"/>
+          </g>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>定格补拍台</strong>
+        <small>单镜头补拍 · 前后格接动作 · 整单核对</small>
+      </span>
+    </a>
+    <nav class="nav">
+      <a href="{{ url_for('web.index') }}" class="nav-link {{ 'active' if request.endpoint == 'web.index' else '' }}">当前镜头</a>
+      <a href="{{ url_for('web.order_list') }}" class="nav-link {{ 'active' if request.endpoint in ('web.order_list', 'web.order_detail') else '' }}">补拍单</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flashes" aria-live="polite">
+          {% for category, message in messages %}
+            <div class="flash flash-{{ category }}" role="status">
+              <span class="flash-dot" aria-hidden="true"></span>{{ message }}
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <span>Flask + SQLite · PNG 画格与补拍单快照保存在数据目录</span>
+    <span>Docker Compose：<code>docker compose up --build</code> → http://localhost:8000</span>
+  </footer>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
